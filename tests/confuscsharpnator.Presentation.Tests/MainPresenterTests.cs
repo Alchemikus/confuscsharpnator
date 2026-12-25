@@ -1,4 +1,4 @@
-﻿using System.Windows.Forms;
+using System.Windows.Forms;
 using confuscsharpnator.Core.Abstractions;
 using confuscsharpnator.UI.WinForms;
 using Moq;
@@ -12,6 +12,8 @@ namespace confuscsharpnator.Presentation.Tests
         private readonly Mock<IObfuscationService> _serviceMock;
         private readonly MainPresenter _presenter;
 
+        private static readonly string TestTempRoot = Path.Combine(Path.GetTempPath(), "confuscsharpnator_tests", "presenter");
+
         private readonly List<string> _tempDirectories = [];
         private readonly List<string> _tempFiles = [];
 
@@ -23,12 +25,97 @@ namespace confuscsharpnator.Presentation.Tests
 
             _serviceMock.Setup(s => s.InitializeAsync(It.IsAny<string>())).Returns(Task.CompletedTask);
             _serviceMock.Setup(s => s.SaveAsync(It.IsAny<string>())).Returns(Task.CompletedTask);
+            _serviceMock.Setup(s => s.GetWarnings()).Returns(new Dictionary<string, IReadOnlyList<string>>());
 
             _presenter = new MainPresenter(_viewMock.Object, _metadataMock.Object, _serviceMock.Object);
         }
 
+        #region Happy Path
+
+        [Theory]
+        [Trait("Category", "HappyPath")]
+        [InlineData("TestProject.sln")]
+        [InlineData("TestProject.slnx")]
+        public async Task HappyPath_ValidSolutionFile_ShouldExecuteFullSuccessFlow(string fileName)
+        {
+            // Arrange
+            string tempDir = CreateTempDirectory();
+            string solutionPath = CreateTempFile(tempDir, fileName);
+            string outputDir = Path.Combine(tempDir, "ValidOutput");
+
+            _metadataMock.Setup(m => m.InputSolutionPath).Returns(solutionPath);
+            _metadataMock.Setup(m => m.OutputFolderPath).Returns(outputDir);
+            _metadataMock.Setup(m => m.SelectedStepNames).Returns(["StringEncryption"]);
+
+            var completed = WaitForObfuscationCompletion();
+
+            // Act
+            _viewMock.Raise(v => v.Obfuscate += null);
+            await completed.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Assert
+            _viewMock.Verify(v => v.FreezeActions(true), Times.Once);
+            _viewMock.Verify(v => v.SetTitle("Trwa zaciemnianie..."), Times.Once);
+
+            _serviceMock.Verify(s => s.InitializeAsync(solutionPath), Times.Once);
+            _serviceMock.Verify(s => s.Obfuscate(It.Is<IEnumerable<string>>(steps => steps.Contains("StringEncryption"))), Times.Once);
+            _serviceMock.Verify(s => s.SaveAsync(outputDir), Times.Once);
+
+            _viewMock.Verify(v => v.ShowMessage("Zaciemnianie zakończyło się pomyślnie!", "Sukces", MessageBoxIcon.Information), Times.Once);
+
+            _viewMock.Verify(v => v.FreezeActions(false), Times.Once);
+            _viewMock.Verify(v => v.SetTitle(null), Times.Once);
+        }
+
         [Fact]
-        public void Run_ShouldCallShowOnView()
+        [Trait("Category", "HappyPath")]
+        public async Task HappyPath_ValidSolutionWithWarnings_ShouldShowGroupedWarningsAndUnfreeze()
+        {
+            // Arrange
+            string tempDir = CreateTempDirectory();
+            string solutionPath = CreateTempFile(tempDir, "TestProject.slnx");
+            string outputDir = Path.Combine(tempDir, "ValidOutput");
+
+            _metadataMock.Setup(m => m.InputSolutionPath).Returns(solutionPath);
+            _metadataMock.Setup(m => m.OutputFolderPath).Returns(outputDir);
+            _metadataMock.Setup(m => m.SelectedStepNames).Returns(["Packing_and_Compression"]);
+
+            _serviceMock
+                .Setup(s => s.GetWarnings())
+                .Returns(new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["Pakowanie i Kompresja"] =
+                    [
+                        "Pominięto nieobsługiwany TFM: net48",
+                        "Projekt 'Tests' został wykluczony atrybutem [Obfuscation]."
+                    ]
+                });
+
+            var completed = WaitForObfuscationCompletion();
+
+            // Act
+            _viewMock.Raise(v => v.Obfuscate += null);
+            await completed.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Assert
+            _viewMock.Verify(
+                v => v.ShowMessage(
+                    It.Is<string>(msg =>
+                        msg.Contains("Zaciemnianie zakończyło się z ostrzeżeniami:") &&
+                        msg.Contains("[Pakowanie i Kompresja]") &&
+                        msg.Contains("• Pominięto nieobsługiwany TFM: net48") &&
+                        msg.Contains("• Projekt 'Tests' został wykluczony atrybutem [Obfuscation].")),
+                    "Zakończono z ostrzeżeniami",
+                    MessageBoxIcon.Warning),
+                Times.Once);
+
+            _viewMock.Verify(v => v.FreezeActions(false), Times.Once);
+            _viewMock.Verify(v => v.SetTitle(null), Times.Once);
+        }
+
+        [Fact]
+        [Trait("Category", "HappyPath")]
+        public void HappyPath_Run_ShouldCallShowOnView()
         {
             // Act
             _presenter.Run();
@@ -36,6 +123,10 @@ namespace confuscsharpnator.Presentation.Tests
             // Assert
             _viewMock.Verify(v => v.Show(), Times.Once);
         }
+
+        #endregion
+
+        #region Edge Cases, Validation & Lifecycle
 
         [Fact]
         public void ViewClosing_ShouldInvokeCloseApplicationDelegate()
@@ -52,13 +143,16 @@ namespace confuscsharpnator.Presentation.Tests
         }
 
         [Theory]
-        [InlineData("", "C:\\out", "Rename", "Wybierz plik rozwiązania (.sln lub .slnx).")]
-        [InlineData("C:\\in\\app.sln", "", "Rename", "Wybierz folder wyjściowy dla zaciemnionego kodu.")]
-        [InlineData("C:\\in\\app.sln", "C:\\out", "", "Zaznacz co najmniej jedną opcję obfuskacji.")]
+        [InlineData(false, true, "Rename", "Wybierz plik rozwiązania (.sln lub .slnx).")]
+        [InlineData(true, false, "Rename", "Wybierz folder wyjściowy dla zaciemnionego kodu.")]
+        [InlineData(true, true, "", "Zaznacz co najmniej jedną opcję obfuskacji.")]
         public void OnObfuscate_ValidationFails_ShouldShowErrorMessageAndAbort(
-            string inputPath, string outputPath, string selectedStep, string expectedMessage)
+            bool hasInputPath, bool hasOutputPath, string selectedStep, string expectedMessage)
         {
             // Arrange
+            string inputPath = hasInputPath ? Path.Combine(TestTempRoot, "in", "app.sln") : string.Empty;
+            string outputPath = hasOutputPath ? Path.Combine(TestTempRoot, "out") : string.Empty;
+
             _metadataMock.Setup(m => m.InputSolutionPath).Returns(inputPath);
             _metadataMock.Setup(m => m.OutputFolderPath).Returns(outputPath);
 
@@ -77,10 +171,11 @@ namespace confuscsharpnator.Presentation.Tests
         public void OnObfuscate_NonExistentFile_ShouldShowValidationError()
         {
             // Arrange
-            string missingFilePath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid()}.sln");
+            string missingFilePath = Path.Combine(TestTempRoot, $"{Guid.NewGuid():N}.sln");
+            string outputDir = Path.Combine(TestTempRoot, "Output");
 
             _metadataMock.Setup(m => m.InputSolutionPath).Returns(missingFilePath);
-            _metadataMock.Setup(m => m.OutputFolderPath).Returns("C:\\Output");
+            _metadataMock.Setup(m => m.OutputFolderPath).Returns(outputDir);
             _metadataMock.Setup(m => m.SelectedStepNames).Returns(["Rename"]);
 
             // Act
@@ -99,9 +194,10 @@ namespace confuscsharpnator.Presentation.Tests
             // Arrange
             string tempDir = CreateTempDirectory();
             string invalidFilePath = CreateTempFile(tempDir, fileName);
+            string outputDir = Path.Combine(tempDir, "Output");
 
             _metadataMock.Setup(m => m.InputSolutionPath).Returns(invalidFilePath);
-            _metadataMock.Setup(m => m.OutputFolderPath).Returns("C:\\Output");
+            _metadataMock.Setup(m => m.OutputFolderPath).Returns(outputDir);
             _metadataMock.Setup(m => m.SelectedStepNames).Returns(["Rename"]);
 
             // Act
@@ -112,48 +208,16 @@ namespace confuscsharpnator.Presentation.Tests
             _serviceMock.Verify(s => s.InitializeAsync(It.IsAny<string>()), Times.Never);
         }
 
-        [Theory]
-        [InlineData("TestProject.sln")]
-        [InlineData("TestProject.slnx")]
-        public async Task OnObfuscate_ValidSolutionFile_ShouldExecuteFullSuccessFlow(string fileName)
-        {
-            // Arrange
-            string tempDir = CreateTempDirectory();
-            string solutionPath = CreateTempFile(tempDir, fileName);
-
-            _metadataMock.Setup(m => m.InputSolutionPath).Returns(solutionPath);
-            _metadataMock.Setup(m => m.OutputFolderPath).Returns("C:\\ValidOutput");
-            _metadataMock.Setup(m => m.SelectedStepNames).Returns(["StringEncryption"]);
-
-            var completed = WaitForObfuscationCompletion();
-
-            // Act
-            _viewMock.Raise(v => v.Obfuscate += null);
-            await completed.WaitAsync(TimeSpan.FromSeconds(5));
-
-            // Assert
-            _viewMock.Verify(v => v.FreezeActions(true), Times.Once);
-            _viewMock.Verify(v => v.SetTitle("Trwa zaciemnianie..."), Times.Once);
-
-            _serviceMock.Verify(s => s.InitializeAsync(solutionPath), Times.Once);
-            _serviceMock.Verify(s => s.Obfuscate(It.Is<IEnumerable<string>>(steps => steps.Contains("StringEncryption"))), Times.Once);
-            _serviceMock.Verify(s => s.SaveAsync("C:\\ValidOutput"), Times.Once);
-
-            _viewMock.Verify(v => v.ShowMessage("Zaciemnianie zakończyło się pomyślnie!", "Sukces", MessageBoxIcon.Information), Times.Once);
-
-            _viewMock.Verify(v => v.FreezeActions(false), Times.Once);
-            _viewMock.Verify(v => v.SetTitle(null), Times.Once);
-        }
-
         [Fact]
         public async Task OnObfuscate_ServiceThrowsException_ShouldCatchAndShowErrorAndUnfreeze()
         {
             // Arrange
             string tempDir = CreateTempDirectory();
             string solutionPath = CreateTempFile(tempDir, "TestProject.slnx");
+            string outputDir = Path.Combine(tempDir, "Output");
 
             _metadataMock.Setup(m => m.InputSolutionPath).Returns(solutionPath);
-            _metadataMock.Setup(m => m.OutputFolderPath).Returns("C:\\Output");
+            _metadataMock.Setup(m => m.OutputFolderPath).Returns(outputDir);
             _metadataMock.Setup(m => m.SelectedStepNames).Returns(["Rename"]);
 
             _serviceMock.Setup(s => s.InitializeAsync(It.IsAny<string>()))
@@ -189,7 +253,9 @@ namespace confuscsharpnator.Presentation.Tests
             _viewMock.Verify(v => v.Dispose(), Times.Once);
         }
 
-        // --- Helper methods ---
+        #endregion
+
+        #region Helper Methods
 
         private Task WaitForObfuscationCompletion()
         {
@@ -200,7 +266,7 @@ namespace confuscsharpnator.Presentation.Tests
 
         private string CreateTempDirectory()
         {
-            string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+            string path = Path.Combine(TestTempRoot, Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(path);
             _tempDirectories.Add(path);
             return path;
@@ -230,5 +296,7 @@ namespace confuscsharpnator.Presentation.Tests
 
             GC.SuppressFinalize(this);
         }
+
+        #endregion
     }
 }

@@ -1,4 +1,4 @@
-﻿using confuscsharpnator.Core.Abstractions;
+using confuscsharpnator.Core.Abstractions;
 using confuscsharpnator.UI.WinForms;
 using System.Windows.Forms;
 
@@ -84,7 +84,19 @@ namespace confuscsharpnator.Presentation
                     await _obfuscationService.SaveAsync(outputPath);
                 });
 
-                _mainView.ShowMessage("Zaciemnianie zakończyło się pomyślnie!", "Sukces", MessageBoxIcon.Information);
+                var warnings = _obfuscationService.GetWarnings();
+                if (warnings is { Count: > 0 })
+                {
+                    string formattedWarnings = FormatWarnings(warnings);
+                    _mainView.ShowMessage(
+                        $"Zaciemnianie zakończyło się z ostrzeżeniami:\n\n{formattedWarnings}",
+                        "Zakończono z ostrzeżeniami",
+                        MessageBoxIcon.Warning);
+                }
+                else
+                {
+                    _mainView.ShowMessage("Zaciemnianie zakończyło się pomyślnie!", "Sukces", MessageBoxIcon.Information);
+                }
             }
             catch (Exception ex)
             {
@@ -95,6 +107,14 @@ namespace confuscsharpnator.Presentation
                 _mainView.FreezeActions(false);
                 _mainView.SetTitle(null);
             }
+        }
+
+        private static string FormatWarnings(IReadOnlyDictionary<string, IReadOnlyList<string>> warnings)
+        {
+            var sections = warnings.Select(kvp =>
+                $"[{kvp.Key}]\n" + string.Join("\n", kvp.Value.Select(message => $"• {message}")));
+
+            return string.Join("\n\n", sections);
         }
 
         public void Dispose()

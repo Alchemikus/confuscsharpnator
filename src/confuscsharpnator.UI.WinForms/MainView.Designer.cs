@@ -1,4 +1,4 @@
-﻿namespace confuscsharpnator.UI.WinForms
+namespace confuscsharpnator.UI.WinForms
 {
     partial class MainView
     {
@@ -144,7 +144,7 @@
             ButtonOutputFolderPath.Name = "ButtonOutputFolderPath";
             ButtonOutputFolderPath.Size = new Size(486, 30);
             ButtonOutputFolderPath.TabIndex = 9;
-            ButtonOutputFolderPath.Text = "Wybierz folder do zapisu zaciemnienego kodu";
+            ButtonOutputFolderPath.Text = "Wybierz folder do zapisu zaciemnionego kodu";
             ButtonOutputFolderPath.UseVisualStyleBackColor = true;
             // 
             // ButtonObfuscate
